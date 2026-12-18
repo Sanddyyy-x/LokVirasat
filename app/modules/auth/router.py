@@ -25,12 +25,13 @@ router = APIRouter(prefix="/auth", tags=["auth"])
 
 
 def _set_refresh_cookie(response: Response, refresh_token: str) -> None:
+    is_prod = settings.app_env == "production"
     response.set_cookie(
         key="refresh_token",
         value=refresh_token,
         httponly=True,
-        secure=settings.app_env == "production",
-        samesite="lax",
+        secure=is_prod,
+        samesite="none" if is_prod else "lax",
         max_age=settings.refresh_token_expire_days * 24 * 60 * 60,
         path="/auth",
     )
