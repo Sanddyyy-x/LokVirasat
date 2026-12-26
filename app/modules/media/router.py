@@ -1,17 +1,25 @@
+import asyncio
 import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
 
-import httpx
 from fastapi import APIRouter, Depends, HTTPException, Response, status
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.database import get_db
-from app.core.security import get_current_user, require_roles
+from app.core.security import get_current_user, get_optional_current_user, require_roles
+from app.core.storage import (
+    bucket_for_access,
+    delete_object_quietly,
+    generate_presigned_get_url,
+    generate_presigned_put_url,
+    head_object_metadata,
+    r2_enabled,
+)
 from app.modules.media.schemas import (
     CleanupResultOut,
     ConfirmUploadRequest,
@@ -66,57 +74,35 @@ def _safe_extension(filename: str, mime_type: str) -> str:
     return fallback.get(mime_type, "")
 
 
-def _bucket_for_access(access_level: str) -> str:
-    return (
-        settings.supabase_private_bucket
-        if access_level == "private_signed"
-        else settings.supabase_public_bucket
-    )
+async def _create_presigned_upload_url(
+    storage_key: str, access_level: str, mime_type: str
+) -> str:
+    if r2_enabled():
+        bucket = bucket_for_access(access_level)
+        return await asyncio.to_thread(
+            generate_presigned_put_url,
+            bucket,
+            storage_key,
+            mime_type,
+            1800,
+        )
 
-
-async def _create_presigned_upload_url(storage_key: str, access_level: str) -> str:
-    if settings.supabase_url and settings.supabase_service_role_key:
-        bucket = _bucket_for_access(access_level)
-        endpoint = f"{settings.supabase_url.rstrip('/')}/storage/v1/object/upload/sign/{bucket}/{storage_key}"
-        headers = {
-            "Authorization": f"Bearer {settings.supabase_service_role_key}",
-            "apikey": settings.supabase_service_role_key,
-        }
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            res = await client.post(endpoint, headers=headers)
-            if res.status_code >= 400:
-                raise HTTPException(
-                    status_code=status.HTTP_502_BAD_GATEWAY,
-                    detail="Failed to generate storage upload URL",
-                )
-            signed_path = res.json().get("url", "")
-            return f"{settings.supabase_url.rstrip('/')}/storage/v1{signed_path}"
-
-    # Local dev fallback when Supabase Storage credentials are not configured
+    # Local dev fallback when R2 credentials are not configured
     return f"http://localhost:8000/media/mock-upload/{storage_key}"
 
 
 async def _resolve_asset_url(storage_key: str, access_level: str) -> str:
-    if settings.supabase_url and settings.supabase_service_role_key:
-        base = settings.supabase_url.rstrip("/")
-        bucket = _bucket_for_access(access_level)
-        if access_level == "public":
-            return f"{base}/storage/v1/object/public/{bucket}/{storage_key}"
-
-        endpoint = f"{base}/storage/v1/object/sign/{bucket}/{storage_key}"
-        headers = {
-            "Authorization": f"Bearer {settings.supabase_service_role_key}",
-            "apikey": settings.supabase_service_role_key,
-        }
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            res = await client.post(endpoint, headers=headers, json={"expiresIn": 300})
-            if res.status_code >= 400:
-                raise HTTPException(
-                    status_code=status.HTTP_502_BAD_GATEWAY,
-                    detail="Failed to sign private media URL",
-                )
-            signed_url = res.json().get("signedURL", "")
-            return f"{base}/storage/v1{signed_url}"
+    if r2_enabled():
+        bucket = bucket_for_access(access_level)
+        if access_level == "public" and settings.r2_public_base_url:
+            base = settings.r2_public_base_url.rstrip("/")
+            return f"{base}/{storage_key}"
+        return await asyncio.to_thread(
+            generate_presigned_get_url,
+            bucket,
+            storage_key,
+            300,
+        )
 
     if access_level == "public":
         return f"https://cdn.lokvirasat.local/{storage_key}"
@@ -124,27 +110,12 @@ async def _resolve_asset_url(storage_key: str, access_level: str) -> str:
 
 
 async def _delete_from_object_storage(items: list[tuple[str, str]]) -> None:
-    if not items or not (settings.supabase_url and settings.supabase_service_role_key):
+    if not items or not r2_enabled():
         return
 
-    by_bucket: dict[str, list[str]] = {}
     for storage_key, access_level in items:
-        bucket = _bucket_for_access(access_level)
-        by_bucket.setdefault(bucket, []).append(storage_key)
-
-    base = settings.supabase_url.rstrip("/")
-    headers = {
-        "Authorization": f"Bearer {settings.supabase_service_role_key}",
-        "apikey": settings.supabase_service_role_key,
-    }
-    async with httpx.AsyncClient(timeout=15.0) as client:
-        for bucket, prefixes in by_bucket.items():
-            await client.request(
-                "DELETE",
-                f"{base}/storage/v1/object/{bucket}",
-                headers=headers,
-                json={"prefixes": prefixes},
-            )
+        bucket = bucket_for_access(access_level)
+        await asyncio.to_thread(delete_object_quietly, bucket, storage_key)
 
 
 # ---------------------------------------------------------------------------
@@ -214,7 +185,7 @@ async def presign_upload(
     )
     await db.commit()
 
-    upload_url = await _create_presigned_upload_url(storage_key, payload.access_level)
+    upload_url = await _create_presigned_upload_url(storage_key, payload.access_level, mime)
     return PresignUploadResponse(
         media_id=media_id,
         storage_key=storage_key,
@@ -265,12 +236,35 @@ async def confirm_upload(
     if asset["upload_status"] == "pending_upload" and asset["expires_at"] and asset["expires_at"] < now:
         raise HTTPException(status_code=status.HTTP_410_GONE, detail="Presigned upload window has expired")
 
-    final_duration = (payload.duration_seconds if payload and payload.duration_seconds is not None else asset["duration_seconds"])
+    final_duration = (
+        payload.duration_seconds
+        if payload and payload.duration_seconds is not None
+        else asset["duration_seconds"]
+    )
     if asset["media_kind"] == "video" and final_duration is None:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Video assets require duration_seconds (1 to 180) before activation",
         )
+
+    actual_size = asset["file_size_bytes"]
+    if r2_enabled():
+        bucket = bucket_for_access(asset["access_level"])
+        meta = await asyncio.to_thread(head_object_metadata, bucket, asset["storage_key"])
+        if meta is None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Uploaded object not found in R2 yet; complete the presigned PUT upload first",
+            )
+        remote_len = meta.get("ContentLength")
+        if isinstance(remote_len, int) and remote_len >= 0:
+            max_bytes = MAX_BYTES_BY_KIND[asset["media_kind"]]
+            if remote_len > max_bytes:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"Uploaded file exceeds maximum allowed size of {max_bytes} bytes",
+                )
+            actual_size = remote_len
 
     updated = (
         await db.execute(
@@ -279,6 +273,7 @@ async def confirm_upload(
                 UPDATE media_assets
                    SET upload_status = 'active',
                        expires_at = NULL,
+                       file_size_bytes = :file_size_bytes,
                        width_px = COALESCE(:width_px, width_px),
                        height_px = COALESCE(:height_px, height_px),
                        duration_seconds = COALESCE(:duration_seconds, duration_seconds)
@@ -291,6 +286,7 @@ async def confirm_upload(
             ),
             {
                 "media_id": media_id,
+                "file_size_bytes": actual_size,
                 "width_px": payload.width_px if payload else None,
                 "height_px": payload.height_px if payload else None,
                 "duration_seconds": payload.duration_seconds if payload else None,
@@ -309,7 +305,7 @@ async def confirm_upload(
 @router.get("/{media_id}/url", response_model=MediaAssetOut)
 async def get_media_access_url(
     media_id: UUID,
-    current_user: dict[str, Any] = Depends(get_current_user),
+    current_user: dict[str, Any] | None = Depends(get_optional_current_user),
     db: AsyncSession = Depends(get_db),
 ):
     asset = (
@@ -332,6 +328,8 @@ async def get_media_access_url(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Active media asset not found")
 
     if asset["access_level"] == "private_signed":
+        if current_user is None:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Not authenticated")
         user_roles = set(current_user.get("roles") or [])
         is_staff = bool(user_roles.intersection({"moderator", "administrator"}))
         if asset["uploader_id"] != current_user["user_id"] and not is_staff:

@@ -22,3 +22,11 @@ class Settings(BaseSettings):
 
 
 settings = Settings()
+
+# Cloudflare R2 (S3-compatible) storage
+    r2_endpoint_url: str | None = None
+    r2_access_key_id: str | None = None
+    r2_secret_access_key: str | None = None
+    r2_public_bucket: str = "lokvirasat-public"
+    r2_private_bucket: str = "lokvirasat-private"
+    r2_public_base_url: str | None = None
