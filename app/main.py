@@ -51,3 +51,7 @@ async def health_check(db: AsyncSession = Depends(get_db)):
         text("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = 'public'")
     )
     return {"status": "ok", "database": "connected", "public_tables": table_count}
+
+from app.modules.communities.router import router as communities_router
+# ...
+app.include_router(communities_router)
