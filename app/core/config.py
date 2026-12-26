@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -12,21 +14,21 @@ class Settings(BaseSettings):
     access_token_expire_minutes: int = 15
     refresh_token_expire_days: int = 7
 
-    # Optional Supabase Storage settings (uses local dev URLs if left blank)
+    # Optional Supabase Storage settings (legacy fallback)
     supabase_url: str | None = None
     supabase_service_role_key: str | None = None
     supabase_public_bucket: str = "lokvirasat-public"
     supabase_private_bucket: str = "lokvirasat-private"
 
-    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
-
-
-settings = Settings()
-
-# Cloudflare R2 (S3-compatible) storage
+    # Cloudflare R2 (S3-compatible) storage
     r2_endpoint_url: str | None = None
     r2_access_key_id: str | None = None
     r2_secret_access_key: str | None = None
     r2_public_bucket: str = "lokvirasat-public"
     r2_private_bucket: str = "lokvirasat-private"
     r2_public_base_url: str | None = None
+
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
+
+settings = Settings()
