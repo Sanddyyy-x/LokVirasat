@@ -90,6 +90,8 @@ class ContentOut(BaseModel):
     comment_count: int
     save_count: int
     view_count: int
+    is_liked: bool = False
+    is_saved: bool = False
     published_at: datetime | None
     created_at: datetime
     updated_at: datetime

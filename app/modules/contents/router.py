@@ -8,7 +8,7 @@ from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
-from app.core.security import get_current_user, require_roles
+from app.core.security import get_current_user, get_optional_current_user, require_roles
 from app.modules.contents.schemas import (
     AuthorSummaryOut,
     ContentFeedResponse,
@@ -33,7 +33,48 @@ def _normalize_tags(raw_tags: list[str]) -> list[str]:
     return cleaned
 
 
-async def _fetch_content_detail(db: AsyncSession, content_id: UUID) -> ContentOut | None:
+async def _fetch_viewer_content_states(
+    db: AsyncSession,
+    user_id: UUID | None,
+    content_ids: list[UUID],
+) -> tuple[set[UUID], set[UUID]]:
+    if not user_id or not content_ids:
+        return set(), set()
+
+    liked_rows = (
+        await db.execute(
+            text(
+                """
+                SELECT content_id
+                FROM content_likes
+                WHERE user_id = :user_id AND content_id = ANY(:content_ids)
+                """
+            ),
+            {"user_id": user_id, "content_ids": content_ids},
+        )
+    ).scalars().all()
+
+    saved_rows = (
+        await db.execute(
+            text(
+                """
+                SELECT content_id
+                FROM saved_items
+                WHERE user_id = :user_id AND content_id = ANY(:content_ids)
+                """
+            ),
+            {"user_id": user_id, "content_ids": content_ids},
+        )
+    ).scalars().all()
+
+    return set(liked_rows), set(saved_rows)
+
+
+async def _fetch_content_detail(
+    db: AsyncSession,
+    content_id: UUID,
+    viewer_id: UUID | None = None,
+) -> ContentOut | None:
     row = (
         await db.execute(
             text(
@@ -131,6 +172,8 @@ async def _fetch_content_detail(db: AsyncSession, content_id: UUID) -> ContentOu
         )
     ).mappings().all()
 
+    liked_ids, saved_ids = await _fetch_viewer_content_states(db, viewer_id, [content_id])
+
     return ContentOut(
         content_id=data["content_id"],
         content_type=data["content_type"],
@@ -151,6 +194,8 @@ async def _fetch_content_detail(db: AsyncSession, content_id: UUID) -> ContentOu
         comment_count=data["comment_count"],
         save_count=data["save_count"],
         view_count=data["view_count"],
+        is_liked=content_id in liked_ids,
+        is_saved=content_id in saved_ids,
         published_at=data["published_at"],
         created_at=data["created_at"],
         updated_at=data["updated_at"],
@@ -286,7 +331,7 @@ async def create_content(
             detail=f"Invalid content or media reference: {exc.orig}",
         )
 
-    created = await _fetch_content_detail(db, content_id)
+    created = await _fetch_content_detail(db, content_id, viewer_id=current_user["user_id"])
     return created
 
 
@@ -302,6 +347,7 @@ async def list_contents(
     sort: Literal["recent", "popular"] = Query(default="recent"),
     limit: int = Query(default=20, ge=1, le=50),
     offset: int = Query(default=0, ge=0),
+    current_user: dict[str, Any] | None = Depends(get_optional_current_user),
     db: AsyncSession = Depends(get_db),
 ):
     conditions = [
@@ -385,6 +431,10 @@ async def list_contents(
     has_more = len(rows) > limit
     page_rows = rows[:limit]
 
+    content_ids = [row["content_id"] for row in page_rows]
+    viewer_id = current_user["user_id"] if current_user else None
+    liked_ids, saved_ids = await _fetch_viewer_content_states(db, viewer_id, content_ids)
+
     items = [
         ContentOut(
             content_id=row["content_id"],
@@ -406,6 +456,8 @@ async def list_contents(
             comment_count=row["comment_count"],
             save_count=row["save_count"],
             view_count=row["view_count"],
+            is_liked=row["content_id"] in liked_ids,
+            is_saved=row["content_id"] in saved_ids,
             published_at=row["published_at"],
             created_at=row["created_at"],
             updated_at=row["updated_at"],
@@ -423,8 +475,13 @@ async def list_contents(
 
 
 @router.get("/{content_id}", response_model=ContentOut)
-async def get_content(content_id: UUID, db: AsyncSession = Depends(get_db)):
-    item = await _fetch_content_detail(db, content_id)
+async def get_content(
+    content_id: UUID,
+    current_user: dict[str, Any] | None = Depends(get_optional_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    viewer_id = current_user["user_id"] if current_user else None
+    item = await _fetch_content_detail(db, content_id, viewer_id=viewer_id)
     if not item or item.moderation_status == "removed":
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Content not found")
     return item
@@ -492,7 +549,7 @@ async def update_content(
         )
 
     await db.commit()
-    return await _fetch_content_detail(db, content_id)
+    return await _fetch_content_detail(db, content_id, viewer_id=current_user["user_id"])
 
 
 @router.delete("/{content_id}", status_code=status.HTTP_204_NO_CONTENT)
