@@ -55,3 +55,7 @@ async def health_check(db: AsyncSession = Depends(get_db)):
 from app.modules.communities.router import router as communities_router
 # ...
 app.include_router(communities_router)
+
+from app.modules.governance.router import router as governance_router
+# ...
+app.include_router(governance_router)
