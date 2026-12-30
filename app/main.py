@@ -59,3 +59,7 @@ app.include_router(communities_router)
 from app.modules.governance.router import router as governance_router
 # ...
 app.include_router(governance_router)
+
+from app.modules.virasat.router import router as virasat_router
+# ...
+app.include_router(virasat_router)

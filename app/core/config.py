@@ -20,6 +20,10 @@ class Settings(BaseSettings):
     supabase_public_bucket: str = "lokvirasat-public"
     supabase_private_bucket: str = "lokvirasat-private"
 
+    # AskVirasat (server-side only; never expose to frontend)
+    gemini_api_key: str | None = None
+    gemini_model: str = "gemini-3.5-flash-lite"
+
     # Cloudflare R2 (S3-compatible) storage
     r2_endpoint_url: str | None = None
     r2_access_key_id: str | None = None
