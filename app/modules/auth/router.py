@@ -25,16 +25,22 @@ from app.modules.auth.schemas import (
 router = APIRouter(prefix="/auth", tags=["auth"])
 
 
-def _set_refresh_cookie(response: Response, refresh_token: str) -> None:
+def _refresh_cookie_options():
     is_prod = settings.app_env == "production"
+    return {
+        "key": "refresh_token",
+        "httponly": True,
+        "secure": is_prod,
+        "samesite": "none" if is_prod else "lax",
+        "path": "/auth",
+    }
+
+
+def _set_refresh_cookie(response: Response, refresh_token: str) -> None:
     response.set_cookie(
-        key="refresh_token",
         value=refresh_token,
-        httponly=True,
-        secure=is_prod,
-        samesite="none" if is_prod else "lax",
         max_age=settings.refresh_token_expire_days * 24 * 60 * 60,
-        path="/auth",
+        **_refresh_cookie_options(),
     )
 
 
@@ -181,6 +187,7 @@ async def refresh_tokens(
 
 
 @router.post("/logout", status_code=status.HTTP_204_NO_CONTENT)
-async def logout(response: Response):
-    response.delete_cookie(key="refresh_token", path="/auth")
-    return Response(status_code=status.HTTP_204_NO_CONTENT)
+async def logout() -> Response:
+    response = Response(status_code=status.HTTP_204_NO_CONTENT)
+    response.delete_cookie(**_refresh_cookie_options())
+    return response

@@ -327,7 +327,6 @@ Run database migrations against the intended Neon database before relying on the
 ## Current status and known limitations
 
 - Refresh requests issue replacement tokens, but previous refresh tokens are not revoked server-side. Dedicated CSRF protection is not yet implemented.
-- Logout attempts to clear the refresh cookie, but the handler currently returns a different response object from the one receiving the deletion header. Verify browser logout end-to-end and correct the response handling and production cookie attributes before relying on it.
 - The `for-you` feed currently uses the baseline ranking adapter; personalized hybrid/MMR ranking is not yet connected.
 - `GET /users/me/liked` is not implemented. Applicable feed/detail responses include `is_liked`; likes are toggled using `POST` and `DELETE /contents/{content_id}/like`.
 - The live `/docs` reflects the running application, while the checked-in root-level `openapi.json` snapshot may lag behind.
