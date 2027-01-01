@@ -219,6 +219,30 @@ async def create_content(
 ):
     tags = _normalize_tags(payload.tags)
 
+    if payload.community_id is not None:
+        membership = (
+            await db.execute(
+                text(
+                    """
+                    SELECT status
+                    FROM community_members
+                    WHERE community_id = :community_id
+                      AND user_id = :user_id
+                    """
+                ),
+                {
+                    "community_id": payload.community_id,
+                    "user_id": current_user["user_id"],
+                },
+            )
+        ).mappings().first()
+
+        if not membership or membership["status"] != "active":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Active community membership is required to post in this community",
+            )
+
     try:
         content_id = await db.scalar(
             text(
@@ -587,3 +611,4 @@ async def delete_content(
     await db.execute(text("DELETE FROM contents WHERE content_id = :content_id"), {"content_id": content_id})
     await db.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+

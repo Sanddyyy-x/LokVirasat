@@ -4,6 +4,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
+from app.core.rate_limit import rate_limit
 from app.core.database import get_db
 from app.core.security import (
     create_access_token,
@@ -37,7 +38,10 @@ def _set_refresh_cookie(response: Response, refresh_token: str) -> None:
     )
 
 
-@router.post("/register", response_model=AuthResponse, status_code=status.HTTP_201_CREATED)
+@router.post(
+    "/register",
+    dependencies=[Depends(rate_limit("auth_write", max_requests=20, window_seconds=60))],
+response_model=AuthResponse, status_code=status.HTTP_201_CREATED)
 async def register(
     payload: RegisterRequest,
     response: Response,
@@ -98,7 +102,10 @@ async def register(
     )
 
 
-@router.post("/login", response_model=AuthResponse)
+@router.post(
+    "/login",
+    dependencies=[Depends(rate_limit("auth_write", max_requests=20, window_seconds=60))],
+response_model=AuthResponse)
 async def login(
     payload: LoginRequest,
     response: Response,
@@ -143,7 +150,10 @@ async def login(
     )
 
 
-@router.post("/refresh", response_model=AuthResponse)
+@router.post(
+    "/refresh",
+    dependencies=[Depends(rate_limit("auth_write", max_requests=20, window_seconds=60))],
+response_model=AuthResponse)
 async def refresh_tokens(
     response: Response,
     body: RefreshRequest | None = None,

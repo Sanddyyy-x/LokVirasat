@@ -1,9 +1,10 @@
 ﻿from typing import Any
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
+from app.core.rate_limit import rate_limit
 from app.core.database import get_db
 from app.core.security import get_optional_current_user
 from app.modules.virasat.provider import GeminiAskProvider
@@ -16,7 +17,11 @@ from app.modules.virasat.schemas import (
 router = APIRouter(prefix="/virasat", tags=["virasat"])
 
 
-@router.post("/ask", response_model=VirasatAskResponse)
+@router.post(
+    "/ask",
+    response_model=VirasatAskResponse,
+    dependencies=[Depends(rate_limit("virasat_ask", max_requests=10, window_seconds=60))],
+)
 async def ask_virasat(
     payload: VirasatAskRequest,
     _: dict[str, Any] | None = Depends(get_optional_current_user),
